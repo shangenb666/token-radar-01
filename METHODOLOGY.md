@@ -1,146 +1,101 @@
-# Token Radar: methodology
-
-This document explains how the board is built, what it means, and what it
-does not mean. It is written for a reader who wants to check the ranking
-rather than take it on trust.
+# Token Radar (radar-3): methodology
 
 ## The question
 
-A protocol with no token is a company with no share price. The radar asks:
-if it launched a token tomorrow, what would that token be worth? The answer
-is an estimate built from what the market already pays, not a forecast of
-what the market will pay. A forecast would need to guess the future; this
-board only reads the present.
+If a protocol that records no token launched one at its current record, what
+would it be worth, how wide is the honest range around that number, and is
+farming it worth a reader's gas, time and capital? The board does not predict
+whether or when a token launches.
 
-## The data
+## Coverage: 758 accounted for
 
-The only input is a sealed snapshot of every protocol DefiLlama tracks. For
-each protocol the snapshot gives total value locked (TVL), its category, the
-chains it runs on, its age, and its seven-day TVL change. The snapshot is
-sealed, which means the board is a picture of one moment: it does not update
-itself, and it does not fetch anything from the network when the program
-runs. Re-running the program on the same snapshot gives the same board,
-byte for byte.
+Every protocol in the snapshot gets one status and the rule that produced it:
 
-The snapshot also tells the program which protocols already have a token.
-Those protocols are not on the board. They are the price reference: the
-market has already valued them, and their valuations are what prices the
-rest.
+- **198 ranked** — records no token (no market cap, CoinGecko id or symbol),
+  category is not Bridge / Canonical Bridge / Liquid Staking / Liquid
+  Restaking / Restaked BTC / CEX, name has no version marker and no
+  wrapped/staked/staking word, and does not begin with an exchange name. This
+  is the house watchlist rule with the $50M floor removed, so all 40 watchlist
+  protocols are ranked. Twenty ranked protocols sit above the floor without
+  being on the watchlist; the snapshot does not carry the parent-product
+  record that kept them off it, so they are ranked on their own record and
+  flagged "above floor, verify parent" rather than silently dropped or
+  silently trusted.
+- **416 live** — a token is recorded. 128 carry a market cap and form the
+  comparables/backtest universe; 288 record a symbol or CoinGecko id but no
+  market cap.
+- **144 excluded** — 42 CEX, 38 Liquid Staking, 28 Bridge, 15 Canonical
+  Bridge, 11 version-marker pools, 5 wrapped/staked names, 3 Liquid Restaking,
+  2 Restaked BTC.
 
-## The model: comparable multiples
+The full ledger is in `board.json` (`accounted`) and the dashboard's Coverage
+tab. "Records no token" is DefiLlama's record, not proof none exists.
 
-The model is called radar-2. It prices a pre-token protocol the way the
-market prices the same kind of protocol that does have a token, per dollar
-of TVL.
+## Pricing and ranges
 
-For each category, the model takes the median market-cap-to-TVL ratio among
-that category's live-token protocols. That median is the category's multiple,
-called comps. A median is used instead of a mean because a single
-outlier (one protocol with an unusually high or low ratio) should not move
-the price of a whole category.
+    comps   = category median mcap/TVL among live-token protocols, each ratio
+              winsorised at 2.0, shrunk toward the global median (0.214x,
+              prior weight 5), clamped to [0.05, 1.00]
+    implied = TVL x comps x (1 + clamp(change_7d,-50,150)/100 x 0.30)
+              x (0.80 + min(age_days,1095)/1095 x 0.20)
+              x (1 + 0.025 x min(chains-1,4))
 
-The median is then shrunk toward the global median. The shrinkage is the
-part of the model that handles thin categories: a category with only one or
-two live tokens gives a noisy median, so the prior (the global median, with
-weight 3) pulls it back toward the market as a whole. A category with many
-live tokens barely moves; a category with few moves a lot. The shrunk
-multiple is clamped to the range [0.05, 1.00]. The upper clamp says no
-token is worth more than the value its protocol secures. The lower clamp
-says no protocol is worth nothing.
+Rank is by implied value descending. P10/P90 replace comps with the
+category's P10/P90 multiple, shrunk toward the global P10/P90 the same way;
+the range does not affect rank and is not capped at 1.0x TVL, because live
+comparables often trade above TVL (capping it dropped holdout coverage from
+68% to 54%). Adjustment weights are half of radar-2's: a holdout ablation
+showed the full weights hurt out-of-sample rank correlation.
 
-The implied value of a protocol is its TVL times its category's multiple,
-adjusted three ways:
+Top of the board: Steakhouse Financial $1.38B [$934.8M–$5.41B], Sentora
+Curator $1.34B [$901.8M–$5.22B] (flagged above-floor), Gauntlet $811.7M
+[$548.2M–$3.17B], Veda $239.9M [$19.1M–$2.20B]. Risk Curators prices off a
+single live comparable, which is exactly why its range is wide.
 
-1. **Growth.** A protocol whose TVL rose over the last seven days earns a
-   premium; one whose TVL fell takes a discount. The seven-day change is
-   clamped to [-50, +150] percent and enters at 60 percent weight, so a
-   single hot week cannot dominate the valuation.
-2. **Age.** A protocol that has survived a long time without a token is
-   more likely to launch one, and to launch a valuable one. Age enters as
-   a factor from 0.6 (brand new) to 1.0 (three years or older). Youth is a
-   discount, never a disqualification. When the snapshot gives no age, the
-   model assumes one year.
-3. **Breadth.** A protocol live on several chains is worth more than the
-   same TVL on one chain, because each chain is another distribution
-   channel. Each extra chain, up to four, adds 5 percent.
+## Backtest (holdout, computed at run time)
 
-The formula is:
+Universe: the 128 protocols with a recorded market cap > $0 (22 at or above
+$100M). Five folds, category comps rebuilt from training folds only, under two
+assignments (slug order; market-cap stratified):
 
-    implied = TVL x comps x growthFactor x ageFactor x chainFactor
+| scheme | AUC ≥$100M | AUC ≥$10M | Spearman | median \|log10 err\| | within 3x | median pred/actual | P10–P90 coverage |
+|---|---|---|---|---|---|---|---|
+| slug-order | 0.732 | 0.728 | 0.407 | 0.69 | 36% | 1.10x | 68% |
+| stratified | 0.750 | 0.741 | 0.434 | 0.64 | 35% | 1.08x | 65% |
 
-rounded to the nearest dollar. The board is sorted by implied value,
-highest first. Ranks run 1 through N with no arbitrary tie-breaking: two
-protocols with the same implied value keep the snapshot's order.
+TVL alone scores AUC 0.767 on the ≥$100M task: size does most of the work and
+the model does not beat it on that one number, though it adds category,
+growth, age and breadth structure the ranking needs. Calibration by predicted
+quintile (slug folds): median predicted vs actual runs $1.3M/$5.0M,
+$2.5M/$9.0M, $7.2M/$10.9M, $20.2M/$12.3M, $209.8M/$46.3M — the model
+under-prices the bottom and over-prices the top. Read implied value as scale.
 
-## The board
+**Limitation, stated plainly:** this is a cross-sectional holdout. The
+snapshot is one date and records no launch dates, so a genuine
+predict-the-launch validation is impossible from this input; what is
+validated is whether the pricing function, denied a protocol's own market
+cap, recovers its scale and rank. Only 128 of 416 live-token protocols carry
+a market cap, and they skew large.
 
-The board has 226 rows. It covers the whole 40-protocol watchlist (the
-floor, never a ceiling) and adds every earlier pre-token protocol below the
-$50M floor, by TVL. The 24 live-token protocols are set aside in a
-separate view: their market-cap-to-TVL ratios are what prices the board,
-so they are shown as the reference, not as candidates.
+## Farm economics
 
-The top of the board is steep. The first row, Steakhouse Financial, is
-valued at $2.35B; the second, Gauntlet, at $1.41B; the board then falls
-through Nonce Capital ($283.1M), RockawayX ($214.1M), and Veda ($197.4M)
-down to the bottom row, Valdora Finance, at $354,915. That shape is the
-point of the radar: a small number of pre-token protocols hold most of the
-implied value, and the board exists to find them.
+Each plan: capital by TVL tier ($50–$250), cheapest named chain for gas,
+one qualifying action a week over a 30–60 day hold, active minutes valued at
+$15/h, capital at 5% APR, 0.3% slippage. Gross EV is conditional on a launch
+at implied value, assuming 5% of value reaches early users spread over 2.5%
+of TVL farming for it, with a 40% eligibility factor:
 
-## The farm plan
+    gross = capital x (implied/TVL) x (0.05/0.025) x 0.40
+    net   = gross - (gas + time + capital cost + slippage)
 
-Each row carries a seven-step farm plan: an action, a repeat action, a
-weekly action, a hold, a claim, and a log. The plan is derived from the
-protocol's own figures (its category, chain count, TVL, and age), not
-written by hand. A larger, older, multi-chain protocol gets a bigger,
-slower plan; a small, young, single-chain one gets a leaner plan. Every
-step carries a cost and a time, and every step's text is between 20 and
-600 characters.
+Verdict: DO when net > 0 and net/active-hour ≥ $10, MARGINAL when net > 0,
+DON'T otherwise. Result: 12 DO, 22 MARGINAL, 164 DON'T; 34 of 198 plans are
+net-positive under these assumptions. Best net/hour: Gauntlet $52.32/h,
+Steakhouse Financial $50.73/h, Sentora Curator $48.28/h. The assumptions are
+printed wherever a verdict appears, because changing them moves the verdict.
 
-The plan is a starting point for a farmer, not financial advice. It says
-what a reasonable person would do to position for a launch; it does not
-say the launch will happen, or that it will be profitable.
+## Reproducing
 
-## The dashboard
-
-The dashboard is a static page. It reads the board from a data file
-written beside it and renders it with no network and no build step. It
-offers search, category and chain filters, a minimum TVL, a gainers-only
-switch, pre-token/live tabs, and sortable columns (including the comps
-multiple, so a reader can re-rank by the model's inputs). A detail drawer
-per protocol shows the full equation and the farm plan. A model panel
-states the formula and lists the top ten comparables. A sandbox with three
-sliders re-prices the top five live protocols, so a reader can feel how
-sensitive the board is to the model's assumptions.
-
-The page recomputes every row from the data file and checks that its
-numbers match the board file. If they ever disagreed, the page would be
-wrong, not the board.
-
-## Limitations
-
-Four limits matter.
-
-- The board is only as good as the snapshot. If the snapshot's TVL is
-  stale, gamed, or mis-categorized, the ranking inherits the error. The
-  model does not audit the snapshot.
-- A multiple is a blunt instrument. Two protocols in the same category
-  with the same TVL get the same multiple, even if one has a better team,
-  a better product, or a worse token design. The adjustments (growth, age,
-  breadth) soften this, but they do not remove it.
-- The board says nothing about whether a protocol will launch a token, or
-  when. A high implied value is a reason to watch a protocol, not a
-  promise that it will pay.
-- The farm plan is generic by construction. It is derived from four
-  numbers, so it cannot know a protocol's specific quests, points, or
-  eligibility rules. A farmer should read the protocol's own docs before
-  acting.
-
-## Reproducing the board
-
-Run the entry program (Node 22, standard library only) and it writes the
-board, the dashboard data, and the dossier. Run it twice into two
-different directories and the three files come out byte-identical: there
-is no clock, no random number, and no network in the scoring path. The
-only input is the snapshot, and the only output is the board, the data
-file, and the dossier.
+`node main.ts --input <snapshot.json>` with `MAKEFUN_OUTPUT_DIR` set. No
+clock, randomness or network in the scoring path; two runs are byte-identical,
+including `dossier.json` built by the vendored `buildDossier`.
